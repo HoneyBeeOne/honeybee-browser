@@ -1,0 +1,16 @@
+{
+  "baseline_id": "honeybee-handbook-initial-research",
+  "repository": "HoneyBeeOne/honeybee-browser",
+  "source_revision": "efb14345a07caa55b64c686b1818dc14e3f14967",
+  "source_pull_request": 301,
+  "purpose": "Initial source baseline for Phase 1 handbook research and the evidence register.",
+  "established_by": "Phase 1 investigation report",
+  "verification_scope": {
+    "repository_comparison": "The Phase 1 report records this revision as identical to remote main at the time of research.",
+    "local_builds": "not-run",
+    "tests": "not-run",
+    "browser_runtime": "not-run",
+    "ci": "PR #301 Ubuntu CI result recorded separately in observations.jsonl"
+  },
+  "notes": "Historical baseline only. Later main revisions must not be described as identical to this revision. Each evidence observation remains authoritative for its own source_revision."
+}
