@@ -324,6 +324,7 @@ class StructuralValidationTests(ValidatorTestCase):
     def test_prerequisite_cycle_is_reported(self) -> None:
         chapters = self.load_records("chapter-map.jsonl")
         chapters[0]["prerequisite_chapters"] = ["V3-02"]
+        chapters[1]["prerequisite_chapters"] = ["V3-01"]
         self.save_records("chapter-map.jsonl", chapters)
 
         validator = self.validator()
@@ -415,19 +416,69 @@ class GitProvenanceTests(ValidatorTestCase):
 
         source = repo / "sample.txt"
         source.write_text("historical content\n", encoding="utf-8")
-        self.git(repo, "add", "sample.txt")
+        workflow = repo / ".github" / "workflows" / "build.yml"
+        workflow.parent.mkdir(parents=True)
+        workflow.write_text("name: Build and Test\n", encoding="utf-8")
+        self.git(repo, "add", "sample.txt", ".github/workflows/build.yml")
         self.git(repo, "commit", "-m", "initial evidence source")
 
         revision = self.git(repo, "rev-parse", "HEAD")
         return repo, revision
 
-    def replace_register_with_observation(self, observation: dict) -> None:
+    def replace_register_with_observation(
+        self, observation: dict, repo: Path
+    ) -> None:
         claims = self.load_records("claims.jsonl")[:1]
         claims[0]["claim_id"] = "TEST-CLAIM"
         self.save_records("claims.jsonl", claims)
 
         observation["claim_id"] = "TEST-CLAIM"
-        self.save_records("observations.jsonl", [observation])
+        revision = observation["source_revision"]
+        workflow_path = ".github/workflows/build.yml"
+        try:
+            workflow_hash = self.git(
+                repo, "rev-parse", f"{revision}:{workflow_path}"
+            )
+        except subprocess.CalledProcessError:
+            # An unavailable revision should remain a warning in Git mode.
+            workflow_hash = "c" * 40
+
+        baseline_observation = {
+            "observation_id": "OBS-TEST-BASELINE",
+            "claim_id": "TEST-CLAIM",
+            "evidence_type": "baseline-provenance",
+            "result": "verified-clean-checkout",
+            "source_revision": revision,
+            "observed_at": "2026-11-30",
+            "details": "Synthetic baseline provenance for isolated Git test.",
+        }
+        ci_observation = {
+            "observation_id": "OBS-TEST-CI",
+            "claim_id": "TEST-CLAIM",
+            "evidence_type": "ci-run",
+            "result": "successful",
+            "source_revision": revision,
+            "observed_at": "2026-11-30",
+            "details": "Synthetic CI evidence for isolated Git test.",
+            "workflow_path": workflow_path,
+            "source_blob_hash": workflow_hash,
+            "workflow_run_id": "12345",
+            "job_id": "67890",
+            "job_name": "Build and Test",
+            "pull_request": 1,
+        }
+        self.save_records(
+            "observations.jsonl",
+            [observation, baseline_observation, ci_observation],
+        )
+
+        baseline_path = self.evidence_dir / "baseline.json"
+        baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+        baseline["source_revision"] = revision
+        baseline["source_pull_request"] = 1
+        baseline_path.write_text(
+            json.dumps(baseline, indent=2) + "\\n", encoding="utf-8"
+        )
 
         chapters = self.load_records("chapter-map.jsonl")
         chapters[0]["claim_ids"] = ["TEST-CLAIM"]
@@ -455,7 +506,7 @@ class GitProvenanceTests(ValidatorTestCase):
             "line_start": 1,
             "line_end": 1,
         }
-        self.replace_register_with_observation(observation)
+        self.replace_register_with_observation(observation, repo)
 
         validator = self.validator(git_provenance=True, repo=repo)
         result, output = self.run_validator(validator)
