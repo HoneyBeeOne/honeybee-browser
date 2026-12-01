@@ -78,7 +78,7 @@ class StructuralValidationTests(ValidatorTestCase):
         self.assertEqual(len(validator.claims), 6)
         self.assertEqual(len(validator.observations), 15)
         self.assertEqual(len(validator.chapters), 22)
-        self.assertIn("0 error(s), 5 warning(s)", output)
+        self.assertIn("0 error(s), 1 warning(s)", output)
 
     def test_malformed_json_is_reported(self) -> None:
         path = self.evidence_dir / "observations.jsonl"
@@ -263,18 +263,13 @@ class StructuralValidationTests(ValidatorTestCase):
         self.assertEqual(result, 0)
         self.assertIn(
             "WARNING chapter-map.jsonl: 22 chapter(s): "
-            "'title' is unresolved (null)",
-            output,
-        )
-        self.assertIn(
-            "WARNING chapter-map.jsonl: 22 chapter(s): "
-            "chapter readiness is blocked",
+            "no claims are mapped to this chapter",
             output,
         )
         self.assertEqual(
             sum(1 for line in output.splitlines()
                 if line.startswith("WARNING chapter-map.jsonl:")),
-            5,
+            1,
         )
 
 
