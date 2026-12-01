@@ -83,9 +83,20 @@ OBSERVATION_TYPE_FIELDS = {
 }
 
 CHAPTER_FIELDS = {
-    "chapter_id", "volume", "page_allocation", "title", "scope",
-    "objectives", "readiness", "translation_status", "claim_ids", "notes",
+    "chapter_id", "volume", "page_allocation", "title", "title_ar", "scope",
+    "objectives", "audience", "topics", "evidence_anchors",
+    "prerequisite_chapters", "research_gaps", "readiness",
+    "translation_status", "claim_ids", "metadata_sources", "notes",
 }
+BASELINE_FIELDS = {
+    "baseline_id", "repository", "source_revision", "source_pull_request",
+    "purpose", "established_by", "verification_scope", "notes",
+}
+BASELINE_SCOPE_FIELDS = {
+    "repository_comparison", "local_builds", "tests", "browser_runtime", "ci",
+}
+CHAPTER_ID_RE = re.compile(r"^V([1-4])-([0-9]{2})$")
+EXTERNAL_CHAPTER_ID_RE = re.compile(r"^V[1-2]-[0-9]{2}$")
 
 SHA1_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 
@@ -100,6 +111,7 @@ class Validator:
         self.claims: list[dict[str, Any]] = []
         self.observations: list[dict[str, Any]] = []
         self.chapters: list[dict[str, Any]] = []
+        self.baseline: dict[str, Any] = {}
         self.chapter_warning_counts: dict[str, int] = {}
 
     def chapter_warning(self, message: str) -> None:
@@ -352,6 +364,102 @@ class Validator:
                 f"recorded {blob_hash}, found {actual}",
             )
 
+    def check_string_array(
+        self, record: dict[str, Any], field: str, where: str,
+        *, allow_empty: bool = True,
+    ) -> list[str] | None:
+        value = record.get(field)
+        if not isinstance(value, list) or not all(
+            isinstance(item, str) and item.strip() for item in value
+        ):
+            self.error(where, f"'{field}' must be an array of non-empty strings")
+            return None
+        if not allow_empty and not value:
+            self.error(where, f"'{field}' must not be empty")
+        return value
+
+    def validate_baseline(self) -> None:
+        path = self.evidence_dir / "baseline.json"
+        if not path.is_file():
+            self.error("baseline.json", "file is missing")
+            return
+        try:
+            baseline = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError) as exc:
+            self.error("baseline.json", f"cannot read file: {exc}")
+            return
+        except json.JSONDecodeError as exc:
+            self.error("baseline.json", f"invalid JSON: {exc.msg}")
+            return
+        if not isinstance(baseline, dict):
+            self.error("baseline.json", "must contain a JSON object")
+            return
+
+        self.baseline = baseline
+        where = "baseline.json"
+        self.require_fields(baseline, BASELINE_FIELDS, where)
+        for field in (
+            "baseline_id", "repository", "purpose", "established_by", "notes",
+        ):
+            self.check_string(baseline, field, where)
+        self.check_sha(baseline, "source_revision", where)
+
+        pr = baseline.get("source_pull_request")
+        if not isinstance(pr, int) or isinstance(pr, bool) or pr < 1:
+            self.error(where, "'source_pull_request' must be a positive integer")
+
+        scope = baseline.get("verification_scope")
+        if not isinstance(scope, dict):
+            self.error(where, "'verification_scope' must be an object")
+        else:
+            self.require_fields(scope, BASELINE_SCOPE_FIELDS,
+                                "baseline.json:verification_scope")
+            for field in sorted(BASELINE_SCOPE_FIELDS):
+                value = scope.get(field)
+                if not isinstance(value, str) or not value.strip():
+                    self.error(
+                        "baseline.json:verification_scope",
+                        f"'{field}' must be a non-empty string",
+                    )
+
+    def validate_baseline_relationships(self) -> None:
+        if not self.baseline:
+            return
+        revision = self.baseline.get("source_revision")
+        pr = self.baseline.get("source_pull_request")
+        baseline_records = [
+            item for item in self.observations
+            if item.get("evidence_type") == "baseline-provenance"
+        ]
+        if not baseline_records:
+            self.error(
+                "observations.jsonl",
+                "missing baseline-provenance observation for baseline.json",
+            )
+        elif isinstance(revision, str):
+            if not any(item.get("source_revision") == revision
+                       for item in baseline_records):
+                self.error(
+                    "observations.jsonl",
+                    "no baseline-provenance observation matches baseline.json source_revision",
+                )
+
+        ci_records = [
+            item for item in self.observations
+            if item.get("evidence_type") == "ci-run"
+        ]
+        if isinstance(revision, str) and isinstance(pr, int) and not isinstance(pr, bool):
+            if not any(
+                item.get("source_revision") == revision
+                and item.get("pull_request") == pr
+                for item in ci_records
+            ):
+                self.error(
+                    "observations.jsonl",
+                    "no ci-run observation matches baseline.json source_revision "
+                    "and source_pull_request",
+                )
+
     def validate_chapters(self, claim_ids: set[str]) -> None:
         self.chapters = self.load_jsonl("chapter-map.jsonl")
         actual_chapter_ids = self.check_unique_ids(
@@ -368,13 +476,16 @@ class Validator:
                 self.error("chapter-map.jsonl", f"unexpected chapter IDs: {', '.join(extra)}")
 
         total = 0
+        prerequisite_graph: dict[str, list[str]] = {}
         for index, record in enumerate(self.chapters, 1):
             where = f"chapter-map.jsonl:record {index}"
             self.require_fields(record, CHAPTER_FIELDS, where)
 
-            self.check_string(record, "chapter_id", where)
-            self.check_string(record, "volume", where)
-            self.check_string(record, "notes", where)
+            for field in (
+                "chapter_id", "volume", "title", "title_ar", "scope",
+                "objectives", "audience", "notes",
+            ):
+                self.check_string(record, field, where)
 
             chapter_id = record.get("chapter_id")
             if record.get("volume") != "III":
@@ -389,10 +500,7 @@ class Validator:
                 self.error(where, "'page_allocation' must be a positive integer")
             else:
                 total += allocation
-                if (
-                    isinstance(chapter_id, str)
-                    and chapter_id in EXPECTED_ALLOCATIONS
-                ):
+                if isinstance(chapter_id, str) and chapter_id in EXPECTED_ALLOCATIONS:
                     expected = EXPECTED_ALLOCATIONS[chapter_id]
                     if allocation != expected:
                         self.error(
@@ -400,43 +508,79 @@ class Validator:
                             f"'{chapter_id}' allocation is {allocation}; expected {expected}",
                         )
 
-            if (
-                isinstance(chapter_id, str)
-                and chapter_id in EXPECTED_ALLOCATIONS
-            ):
-                for field in ("title", "scope", "objectives"):
-                    if record.get(field) is None:
-                        self.chapter_warning(f"'{field}' is unresolved (null)")
-                    elif not isinstance(record.get(field), str):
-                        self.error(where, f"'{field}' must be a string or null")
+            for field in ("topics", "evidence_anchors", "research_gaps",
+                          "metadata_sources"):
+                self.check_string_array(
+                    record, field, where,
+                    allow_empty=(field in {"research_gaps"}),
+                )
 
-            readiness = record.get("readiness")
-            if (
-                not isinstance(readiness, str)
-                or readiness not in CHAPTER_READINESS
-            ):
-                self.error(where, f"invalid readiness value {readiness!r}")
-            elif readiness == "blocked":
-                self.chapter_warning("chapter readiness is blocked")
+            prerequisites = self.check_string_array(
+                record, "prerequisite_chapters", where
+            )
+            if prerequisites is not None:
+                if len(prerequisites) != len(set(prerequisites)):
+                    self.error(where, "'prerequisite_chapters' contains duplicates")
+                for prerequisite in prerequisites:
+                    if not CHAPTER_ID_RE.fullmatch(prerequisite):
+                        self.error(
+                            where,
+                            f"invalid prerequisite chapter ID '{prerequisite}'",
+                        )
+                    elif prerequisite == chapter_id:
+                        self.error(where, "chapter must not depend on itself")
+                    elif prerequisite.startswith("V3-"):
+                        if prerequisite not in expected_ids:
+                            self.error(
+                                where,
+                                f"references unknown Volume III prerequisite '{prerequisite}'",
+                            )
+                        elif isinstance(chapter_id, str):
+                            prerequisite_graph.setdefault(chapter_id, []).append(
+                                prerequisite
+                            )
 
-            translation = record.get("translation_status")
-            if (
-                not isinstance(translation, str)
-                or translation not in TRANSLATION_STATUSES
-            ):
-                self.error(where, f"invalid translation_status {translation!r}")
-
-            mapped_claims = record.get("claim_ids")
-            if not isinstance(mapped_claims, list) or not all(
-                isinstance(item, str) and item.strip() for item in mapped_claims
-            ):
-                self.error(where, "'claim_ids' must be an array of non-empty strings")
-            else:
+            mapped_claims = self.check_string_array(record, "claim_ids", where)
+            if mapped_claims is not None:
+                if len(mapped_claims) != len(set(mapped_claims)):
+                    self.error(where, "'claim_ids' contains duplicates")
                 for claim_id in mapped_claims:
                     if claim_id not in claim_ids:
                         self.error(where, f"references unknown claim_id '{claim_id}'")
                 if not mapped_claims:
                     self.chapter_warning("no claims are mapped to this chapter")
+
+            readiness = record.get("readiness")
+            if not isinstance(readiness, str) or readiness not in CHAPTER_READINESS:
+                self.error(where, f"invalid readiness value {readiness!r}")
+            elif readiness == "blocked":
+                self.chapter_warning("chapter readiness is blocked")
+
+            translation = record.get("translation_status")
+            if not isinstance(translation, str) or translation not in TRANSLATION_STATUSES:
+                self.error(where, f"invalid translation_status {translation!r}")
+
+        # Detect cycles only among Volume III chapters; Volume I/II prerequisites
+        # are valid external references and are intentionally not expanded here.
+        visiting: set[str] = set()
+        visited: set[str] = set()
+
+        def visit(chapter: str, trail: list[str]) -> None:
+            if chapter in visiting:
+                cycle = " -> ".join(trail + [chapter])
+                self.error("chapter-map.jsonl", f"prerequisite cycle detected: {cycle}")
+                return
+            if chapter in visited:
+                return
+            visiting.add(chapter)
+            for dependency in prerequisite_graph.get(chapter, []):
+                visit(dependency, trail + [chapter])
+            visiting.remove(chapter)
+            visited.add(chapter)
+
+        for chapter in sorted(prerequisite_graph):
+            if chapter not in visited:
+                visit(chapter, [])
 
         if total != 285:
             self.error("chapter-map.jsonl", f"page allocation total is {total}; expected 285")
@@ -445,6 +589,8 @@ class Validator:
         claim_ids = self.validate_claims()
         self.validate_observations(claim_ids)
         self.validate_chapters(claim_ids)
+        self.validate_baseline()
+        self.validate_baseline_relationships()
 
         for message, count in sorted(self.chapter_warning_counts.items()):
             self.warnings.append(
