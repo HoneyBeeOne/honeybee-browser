@@ -95,7 +95,7 @@ BASELINE_FIELDS = {
 BASELINE_SCOPE_FIELDS = {
     "repository_comparison", "local_builds", "tests", "browser_runtime", "ci",
 }
-CHAPTER_ID_RE = re.compile(r"^V([1-4])-([0-9]{2})$")
+CHAPTER_ID_RE = re.compile(r"^V([1-3])-([0-9]{2})$")
 EXTERNAL_CHAPTER_ID_RE = re.compile(r"^V[1-2]-[0-9]{2}$")
 
 SHA1_RE = re.compile(r"^[0-9a-fA-F]{40}$")
