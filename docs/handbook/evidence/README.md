@@ -40,11 +40,16 @@ Volume III retains its 22 stable chapter IDs and the corrected Phase 3A page
 allocations totaling 285 pages. The superseded Phase 1 page allocations are not
 used.
 
-The current Phase 3B validator checks the original structural chapter fields and claim references.
-Detailed type and cross-reference validation for the recovered planning metadata (including topics,
-evidence anchors, prerequisites, research gaps, and metadata sources), as well as validation of
-`baseline.json` relationships, is deferred to Stage 2. These fields must not be treated as fully
-machine-validated until that work is complete.
+The Phase 3B validator checks all 17 chapter inventory fields, including array element types,
+chapter and claim references, prerequisite self-reference/duplicate/cycle checks, and the fixed
+Volume III page allocations. Volume I and II prerequisite IDs are accepted as external references;
+their inventories are outside this register. Planned evidence anchors remain editorial references,
+not verified claims.
+
+The validator also checks the structure of `baseline.json` and requires its source revision to
+match a baseline-provenance observation and its source revision/pull-request pair to match a CI
+observation. Optional Git provenance mode continues to verify source blob hashes at each
+observation's own recorded revision.
 
 ## Evidence principles
 

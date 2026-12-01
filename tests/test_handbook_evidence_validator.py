@@ -273,6 +273,130 @@ class StructuralValidationTests(ValidatorTestCase):
         )
 
 
+    def test_recovered_chapter_metadata_is_validated(self) -> None:
+        chapters = self.load_records("chapter-map.jsonl")
+        chapters[0]["topics"] = ["valid", 42]
+        self.save_records("chapter-map.jsonl", chapters)
+
+        validator = self.validator()
+        result, _ = self.run_validator(validator)
+
+        self.assertEqual(result, 1)
+        self.assertTrue(any("'topics' must be an array" in e
+                            for e in validator.errors))
+
+    def test_empty_required_chapter_metadata_is_reported(self) -> None:
+        chapters = self.load_records("chapter-map.jsonl")
+        chapters[0]["audience"] = "  "
+        self.save_records("chapter-map.jsonl", chapters)
+
+        validator = self.validator()
+        result, _ = self.run_validator(validator)
+
+        self.assertEqual(result, 1)
+        self.assertTrue(any("'audience' must not be empty" in e
+                            for e in validator.errors))
+
+    def test_duplicate_prerequisites_are_reported(self) -> None:
+        chapters = self.load_records("chapter-map.jsonl")
+        chapters[0]["prerequisite_chapters"] *= 2
+        self.save_records("chapter-map.jsonl", chapters)
+
+        validator = self.validator()
+        result, _ = self.run_validator(validator)
+
+        self.assertEqual(result, 1)
+        self.assertTrue(any("'prerequisite_chapters' contains duplicates" in e
+                            for e in validator.errors))
+
+    def test_self_prerequisite_is_reported(self) -> None:
+        chapters = self.load_records("chapter-map.jsonl")
+        chapters[0]["prerequisite_chapters"] = ["V3-01"]
+        self.save_records("chapter-map.jsonl", chapters)
+
+        validator = self.validator()
+        result, _ = self.run_validator(validator)
+
+        self.assertEqual(result, 1)
+        self.assertTrue(any("chapter must not depend on itself" in e
+                            for e in validator.errors))
+
+    def test_prerequisite_cycle_is_reported(self) -> None:
+        chapters = self.load_records("chapter-map.jsonl")
+        chapters[0]["prerequisite_chapters"] = ["V3-02"]
+        chapters[1]["prerequisite_chapters"] = ["V3-01"]
+        self.save_records("chapter-map.jsonl", chapters)
+
+        validator = self.validator()
+        result, _ = self.run_validator(validator)
+
+        self.assertEqual(result, 1)
+        self.assertTrue(any("prerequisite cycle detected" in e
+                            for e in validator.errors))
+
+    def test_external_volume_one_and_two_prerequisites_are_valid(self) -> None:
+        validator = self.validator()
+        result, _ = self.run_validator(validator)
+
+        self.assertEqual(result, 0)
+        self.assertFalse(any("prerequisite" in e for e in validator.errors))
+
+    def test_missing_baseline_is_reported(self) -> None:
+        (self.evidence_dir / "baseline.json").unlink()
+
+        validator = self.validator()
+        result, _ = self.run_validator(validator)
+
+        self.assertEqual(result, 1)
+        self.assertTrue(any("baseline.json: file is missing" in e
+                            for e in validator.errors))
+
+    def test_malformed_baseline_json_is_reported(self) -> None:
+        (self.evidence_dir / "baseline.json").write_text(
+            "{invalid json", encoding="utf-8"
+        )
+
+        validator = self.validator()
+        result, _ = self.run_validator(validator)
+
+        self.assertEqual(result, 1)
+        self.assertTrue(any("baseline.json: invalid JSON" in e
+                            for e in validator.errors))
+
+    def test_baseline_revision_must_match_provenance_observation(self) -> None:
+        baseline = json.loads(
+            (self.evidence_dir / "baseline.json").read_text(encoding="utf-8")
+        )
+        baseline["source_revision"] = "a" * 40
+        (self.evidence_dir / "baseline.json").write_text(
+            json.dumps(baseline) + "\n", encoding="utf-8"
+        )
+
+        validator = self.validator()
+        result, _ = self.run_validator(validator)
+
+        self.assertEqual(result, 1)
+        self.assertTrue(any("no baseline-provenance observation matches" in e
+                            for e in validator.errors))
+
+    def test_baseline_pull_request_must_match_ci_observation(self) -> None:
+        baseline = json.loads(
+            (self.evidence_dir / "baseline.json").read_text(encoding="utf-8")
+        )
+        baseline["source_pull_request"] = 999
+        (self.evidence_dir / "baseline.json").write_text(
+            json.dumps(baseline) + "\n", encoding="utf-8"
+        )
+
+        validator = self.validator()
+        result, _ = self.run_validator(validator)
+
+        self.assertEqual(result, 1)
+        self.assertTrue(any("no ci-run observation matches" in e
+                            for e in validator.errors))
+
+
+
 class GitProvenanceTests(ValidatorTestCase):
     def git(self, repo: Path, *args: str) -> str:
         result = subprocess.run(
@@ -292,19 +416,69 @@ class GitProvenanceTests(ValidatorTestCase):
 
         source = repo / "sample.txt"
         source.write_text("historical content\n", encoding="utf-8")
-        self.git(repo, "add", "sample.txt")
+        workflow = repo / ".github" / "workflows" / "build.yml"
+        workflow.parent.mkdir(parents=True)
+        workflow.write_text("name: Build and Test\n", encoding="utf-8")
+        self.git(repo, "add", "sample.txt", ".github/workflows/build.yml")
         self.git(repo, "commit", "-m", "initial evidence source")
 
         revision = self.git(repo, "rev-parse", "HEAD")
         return repo, revision
 
-    def replace_register_with_observation(self, observation: dict) -> None:
+    def replace_register_with_observation(
+        self, observation: dict, repo: Path
+    ) -> None:
         claims = self.load_records("claims.jsonl")[:1]
         claims[0]["claim_id"] = "TEST-CLAIM"
         self.save_records("claims.jsonl", claims)
 
         observation["claim_id"] = "TEST-CLAIM"
-        self.save_records("observations.jsonl", [observation])
+        revision = observation["source_revision"]
+        workflow_path = ".github/workflows/build.yml"
+        try:
+            workflow_hash = self.git(
+                repo, "rev-parse", f"{revision}:{workflow_path}"
+            )
+        except subprocess.CalledProcessError:
+            # An unavailable revision should remain a warning in Git mode.
+            workflow_hash = "c" * 40
+
+        baseline_observation = {
+            "observation_id": "OBS-TEST-BASELINE",
+            "claim_id": "TEST-CLAIM",
+            "evidence_type": "baseline-provenance",
+            "result": "verified-clean-checkout",
+            "source_revision": revision,
+            "observed_at": "2026-11-30",
+            "details": "Synthetic baseline provenance for isolated Git test.",
+        }
+        ci_observation = {
+            "observation_id": "OBS-TEST-CI",
+            "claim_id": "TEST-CLAIM",
+            "evidence_type": "ci-run",
+            "result": "successful",
+            "source_revision": revision,
+            "observed_at": "2026-11-30",
+            "details": "Synthetic CI evidence for isolated Git test.",
+            "workflow_path": workflow_path,
+            "source_blob_hash": workflow_hash,
+            "workflow_run_id": "12345",
+            "job_id": "67890",
+            "job_name": "Build and Test",
+            "pull_request": 1,
+        }
+        self.save_records(
+            "observations.jsonl",
+            [observation, baseline_observation, ci_observation],
+        )
+
+        baseline_path = self.evidence_dir / "baseline.json"
+        baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+        baseline["source_revision"] = revision
+        baseline["source_pull_request"] = 1
+        baseline_path.write_text(
+            json.dumps(baseline, indent=2) + "\n", encoding="utf-8"
+        )
 
         chapters = self.load_records("chapter-map.jsonl")
         chapters[0]["claim_ids"] = ["TEST-CLAIM"]
@@ -332,7 +506,7 @@ class GitProvenanceTests(ValidatorTestCase):
             "line_start": 1,
             "line_end": 1,
         }
-        self.replace_register_with_observation(observation)
+        self.replace_register_with_observation(observation, repo)
 
         validator = self.validator(git_provenance=True, repo=repo)
         result, output = self.run_validator(validator)
@@ -375,7 +549,7 @@ class GitProvenanceTests(ValidatorTestCase):
             "job_name": "Build and Test",
             "pull_request": 1,
         }
-        self.replace_register_with_observation(observation)
+        self.replace_register_with_observation(observation, repo)
 
         validator = self.validator(git_provenance=True, repo=repo)
         result, _ = self.run_validator(validator)
@@ -401,7 +575,7 @@ class GitProvenanceTests(ValidatorTestCase):
             "line_start": 1,
             "line_end": 1,
         }
-        self.replace_register_with_observation(observation)
+        self.replace_register_with_observation(observation, repo)
 
         validator = self.validator(git_provenance=True, repo=repo)
         result, _ = self.run_validator(validator)
