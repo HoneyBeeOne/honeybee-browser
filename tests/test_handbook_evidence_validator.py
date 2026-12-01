@@ -477,7 +477,7 @@ class GitProvenanceTests(ValidatorTestCase):
         baseline["source_revision"] = revision
         baseline["source_pull_request"] = 1
         baseline_path.write_text(
-            json.dumps(baseline, indent=2) + "\\n", encoding="utf-8"
+            json.dumps(baseline, indent=2) + "\n", encoding="utf-8"
         )
 
         chapters = self.load_records("chapter-map.jsonl")
@@ -549,7 +549,7 @@ class GitProvenanceTests(ValidatorTestCase):
             "job_name": "Build and Test",
             "pull_request": 1,
         }
-        self.replace_register_with_observation(observation)
+        self.replace_register_with_observation(observation, repo)
 
         validator = self.validator(git_provenance=True, repo=repo)
         result, _ = self.run_validator(validator)
@@ -575,7 +575,7 @@ class GitProvenanceTests(ValidatorTestCase):
             "line_start": 1,
             "line_end": 1,
         }
-        self.replace_register_with_observation(observation)
+        self.replace_register_with_observation(observation, repo)
 
         validator = self.validator(git_provenance=True, repo=repo)
         result, _ = self.run_validator(validator)
