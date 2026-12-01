@@ -368,7 +368,7 @@ class StructuralValidationTests(ValidatorTestCase):
         )
         baseline["source_revision"] = "a" * 40
         (self.evidence_dir / "baseline.json").write_text(
-            json.dumps(baseline) + "\\n", encoding="utf-8"
+            json.dumps(baseline) + "\n", encoding="utf-8"
         )
 
         validator = self.validator()
@@ -384,7 +384,7 @@ class StructuralValidationTests(ValidatorTestCase):
         )
         baseline["source_pull_request"] = 999
         (self.evidence_dir / "baseline.json").write_text(
-            json.dumps(baseline) + "\\n", encoding="utf-8"
+            json.dumps(baseline) + "\n", encoding="utf-8"
         )
 
         validator = self.validator()
