@@ -442,4 +442,3 @@ HoneyBee parses selector text into structured selector objects, matches those ob
 The index does not replace full matching, and matching does not replace cascade precedence. Pseudo-element matching is represented in the selector and cascade paths, while generated-box handling belongs to layout. The implementation supports a useful selector subset, but its parser and matcher have identifiable grammar and traversal boundaries.
 
 The chapter's build and focused test results provide evidence for the recorded revision and environment only. They are not a claim of complete CSS conformance.
-
